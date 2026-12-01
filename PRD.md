@@ -115,7 +115,7 @@ Build a URL shortener as a three-tier system. Containerize it, run it on Kuberne
 | NFR-6 | The API uses a connection pool so scaling out does not exhaust Postgres's `max_connections` | Must | ✅ Done (`psycopg_pool`, max 10 per pod plus 1 for `/health`; 0 `too many clients` across about 172,000 load-test requests, down from 1620) |
 | NFR-7 | Secrets (database password) are not hard-coded in manifests or committed in plain text | Must | ✅ Kubernetes (Ansible generates a random password into a Secret) / ⚠️ Compose uses a dev default |
 | NFR-8 | The API answers p95 < 200 ms for redirects at the load-test rate on a local cluster | Should | ❌ Redirect p95 179 ms at 5 VUs; at the ramp rate p95 is 606 to 682 ms for all requests (was 3.2 s), on a 4-CPU minikube shared with k6 |
-| NFR-9 | Automated tests run on every push (CI) | Should | ⚠️ Playwright suite in `e2e/` (24 tests; 24 of 24 pass on Compose, 22 pass and 2 Docker-only skipped via Ingress); not yet in CI |
+| NFR-9 | Automated tests run on every push (CI) | Should | ✅ Done (`.github/workflows/ci.yml` runs all 24 Playwright tests on Compose and an Ansible deploy plus smoke test on kind for every push and pull request) |
 
 ## 7. Platform and DevOps requirements
 
@@ -127,7 +127,7 @@ Build a URL shortener as a three-tier system. Containerize it, run it on Kuberne
 | DK-2 | Postgres runs from the official image with a named volume | `docker compose up --build --wait` brings both services up healthy | ✅ Done |
 | DK-3 | Both services have health checks; the API waits for the database | `docker compose ps` shows `healthy` for both | ✅ Done |
 | DK-4 | Builds work behind a TLS-inspecting proxy | `compose.build-ca.yaml` override builds | ✅ Done |
-| DK-5 | The image is tagged and available to the cluster (`kind load` / `minikube image load` or a registry such as GHCR) | `kubectl run` with the image pulls without error | ✅ Done (`minikube image load`; pods start with no pull errors) |
+| DK-5 | The image is tagged and available to the cluster (`kind load` / `minikube image load` or a registry such as GHCR) | `kubectl run` with the image pulls without error | ✅ Done (`minikube image load` locally; CI also publishes `ghcr.io/sumanthbhegde/url-shortener` and a GHCR copy of `postgres:17-bookworm`) |
 
 ### 7.2 Kubernetes (scaling and service discovery)
 
@@ -187,14 +187,14 @@ Build a URL shortener as a three-tier system. Containerize it, run it on Kuberne
 | **0. Setup** | Repository, fork, upstream remote, problem-statement mapping | | ✅ Done |
 | **1. Application (Client → API → DB)** | React UI, FastAPI endpoints, Postgres schema, input validation | FR-1 to FR-6, FR-9, NFR-4 | ✅ Done |
 | **2. Docker** | Multi-stage image, Compose with health checks, persistent volume, proxy CA support | DK-1 to DK-4, NFR-1 to NFR-3 (Compose) | ✅ Done (image built and run in this fork) |
-| **3. App hardening for Kubernetes** | `BASE_URL` / `--proxy-headers`, connection pool, move schema creation out of app startup, `X-Served-By` header, `.env.example` (done), E2E tests (done), CI | FR-7, FR-8, NFR-5, NFR-6, NFR-9 | ⏳ In progress (FR-7, NFR-5, NFR-6 done; FR-8, CI open) |
+| **3. App hardening for Kubernetes** | `BASE_URL` / `--proxy-headers`, connection pool, move schema creation out of app startup, `X-Served-By` header, `.env.example` (done), E2E tests (done), CI | FR-7, FR-8, NFR-5, NFR-6, NFR-9 | ⏳ In progress (FR-7, NFR-5, NFR-6, NFR-9 done; FR-8 open) |
 | **4. Kubernetes base** | Namespace, Secret, ConfigMap, Postgres StatefulSet + PVC + headless Service, schema Job, API Deployment + Service, image loading | DK-5, K8-1 to K8-9, NFR-3 (K8s), NFR-7 | ⚠️ Mostly done (K8-6 fails; several items differ from the spec) |
 | **5. Ansible automation** | Inventory, roles (prereqs, build_image, k8s_deploy, smoke_test), Vault, teardown | AN-1 to AN-9 | ⚠️ Partly done (one idempotent playbook; no inventory, roles, smoke test or teardown) |
 | **6. Extension: HPA + Ingress** | metrics-server, HPA, ingress-nginx, Ingress, load-test script, optional TLS | EX-1 to EX-8 | ⚠️ Mostly done (no TLS) |
 | **7. Validation and demo** | Run every acceptance check, capture evidence (screenshots, `kubectl get hpa -w`, Ansible output), measure NFR-8 | All | ⚠️ Full run and post-fix rerun done 27 Nov 2026 ([STRESS_TEST_RESULTS.md](STRESS_TEST_RESULTS.md)) |
 | **8. Documentation** | Update README and PROJECT_REPORT with the K8s/Ansible architecture, runbook, and results | | ⚠️ Partly done (covers Docker stage only) |
 
-**Where the project stands:** stages 0 to 2 are done. Branch `integrate/upstream-k8s` adds Kubernetes manifests, a single Ansible playbook, an HPA, an Ingress and a k6 load test; deploying, service discovery, persistence and autoscaling all work on minikube. The load and rollout bugs found in the first stress test are fixed: a connection pool (NFR-6), an async `/health` that does not wait behind requests, a startup retry, a `preStop` delay and a uvicorn keep-alive fix (K8-9), and a clipboard fallback for HTTP (FR-6). The ramp load test now runs at about 200 req/s with 0 failed requests. Still open: the Ansible structure (AN-1 to AN-3, AN-5, AN-9), FR-8 (`X-Served-By`), TLS (EX-8), CI, and the naming and structure differences from this PRD.
+**Where the project stands:** stages 0 to 2 are done. Branch `integrate/upstream-k8s` adds Kubernetes manifests, a single Ansible playbook, an HPA, an Ingress and a k6 load test; deploying, service discovery, persistence and autoscaling all work on minikube. The load and rollout bugs found in the first stress test are fixed: a connection pool (NFR-6), an async `/health` that does not wait behind requests, a startup retry, a `preStop` delay and a uvicorn keep-alive fix (K8-9), and a clipboard fallback for HTTP (FR-6). The ramp load test now runs at about 200 req/s with 0 failed requests. Still open: the Ansible structure (AN-1 to AN-3, AN-5, AN-9), FR-8 (`X-Served-By`), TLS (EX-8), and the naming and structure differences from this PRD.
 
 ### Problem statement coverage
 
@@ -252,9 +252,9 @@ tests/
 ## 12. Open questions
 
 1. **Target cluster:** minikube, kind, k3s, or Docker Desktop Kubernetes? (This affects image loading, Ingress setup, and the Ansible `prereqs` role.) The branch currently targets minikube.
-2. **Image delivery:** load images into a local cluster, or push to GHCR?
+2. **Image delivery:** load images into a local cluster, or push to GHCR? *Both work: `minikube image load` for local builds, and CI publishes every pushed commit to GHCR.*
 3. **Team split:** who owns stages 3 to 7, and does work land on the fork or upstream?
-4. **Is CI (GitHub Actions) in scope** for evaluation, or a stretch goal?
+4. **Is CI (GitHub Actions) in scope** for evaluation, or a stretch goal? *Implemented in `.github/workflows/ci.yml`.*
 5. **Is TLS on the Ingress (EX-8) expected**, or is HTTP enough?
 6. **Evaluation date**, so stages 3 to 8 can be scheduled.
 

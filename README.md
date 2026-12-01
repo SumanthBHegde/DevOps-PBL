@@ -1,5 +1,7 @@
 # URL Shortener
 
+[![CI](https://github.com/SumanthBHegde/DevOps-PBL/actions/workflows/ci.yml/badge.svg)](https://github.com/SumanthBHegde/DevOps-PBL/actions/workflows/ci.yml)
+
 A React web interface and FastAPI REST API that turn HTTP and HTTPS destinations into short links. PostgreSQL stores the links in a Docker volume.
 
 ## Run locally
@@ -68,6 +70,16 @@ ansible-playbook -i localhost, ansible/deploy.yml \
   -e kube_context=minikube -e app_image=url-shortener:project23
 ```
 
+### Deploy the images from GHCR instead
+
+CI publishes the app image and a copy of the PostgreSQL image to the GitHub Container Registry, so a cluster can pull both without a local build:
+
+```sh
+ansible-playbook -i localhost, ansible/deploy.yml -e kube_context=minikube   -e app_image=ghcr.io/sumanthbhegde/url-shortener:sha-<commit>   -e db_image=ghcr.io/sumanthbhegde/postgres:17-bookworm
+```
+
+Use the `sha-<commit>` tag (the first seven characters of the commit) for a release, not `latest`. The API Deployment pulls only images that are missing on the node, so a reused tag would keep running the old image. Both packages are public, so the cluster needs no registry credentials.
+
 Behind a TLS-inspecting proxy, add `--secret id=build_ca_bundle,src=/etc/ssl/certs/ca-certificates.crt` to the Docker build. For another cluster, supply its context and an application image accessible to every worker. Use a new image tag for each release. Override `ingress_class` and `ingress_host` to match the controller and DNS name. The defaults are `nginx` and `shortener.test`.
 
 Ansible creates the `url-shortener` namespace, initializes the database password on the first deployment, applies the workloads and waits for rollouts. Keep the `shortener-db` Secret with its database volume across deployments. The API discovers PostgreSQL through the internal `db` Service. Ingress forwards the web client, API and redirect requests to the `shortener-api` Service.
@@ -98,3 +110,21 @@ Minikube's Metrics Server reports CPU every 60 seconds, so the HPA reacts about 
 ```sh
 kubectl --context minikube -n kube-system patch deployment metrics-server --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":$(kubectl --context minikube -n kube-system get deploy metrics-server -o jsonpath='{.spec.template.spec.containers[0].args}' | sed 's/--metric-resolution=60s/--metric-resolution=15s/')}]"
 ```
+
+## Continuous integration
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every push and pull request, except changes to Markdown and `docs/` only:
+
+| Job | What it does |
+|---|---|
+| Build image | Builds the app image once and hands it to the next two jobs |
+| Playwright on Compose | Starts the stack with that image and runs all 24 Playwright tests, including the two that stop and recreate containers |
+| Ansible deploy on kind | Deploys the image to a temporary kind cluster with the playbook, runs it a second time to check it reports `changed=0`, then creates a link through the Service and checks the 307 redirect |
+| Publish images to GHCR | On pushes and tags only, after both test jobs pass: pushes the app image for `linux/amd64` and `linux/arm64`, and copies `postgres:17-bookworm` |
+
+| Image | Tags |
+|---|---|
+| `ghcr.io/sumanthbhegde/url-shortener` | `sha-<commit>` on every push, the branch name, `latest` on `main`, and `1.2.3` for a `v1.2.3` tag |
+| `ghcr.io/sumanthbhegde/postgres` | `17-bookworm`, the same digest as on Docker Hub |
+
+Both packages are linked to this public repository, so anyone can pull them without logging in. If one ever shows as private, pods report `ImagePullBackOff`; change it under **Your profile > Packages > Package settings > Change visibility**.

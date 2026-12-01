@@ -7,6 +7,8 @@
     app_namespace: url-shortener
     ingress_host: shortener.test
     ingress_class: nginx
+    # Override with the GHCR copy (ghcr.io/<owner>/postgres:17-bookworm) to pull every image from GHCR.
+    db_image: postgres:17-bookworm
     kube: ["kubectl", "--context", "{{ kube_context }}"]
     namespaced: "{{ kube + ['--namespace', app_namespace] }}"
     manifest_dir: "{{ playbook_dir }}/../k8s"
@@ -48,7 +50,7 @@
         argv: "{{ namespaced + ['apply', '-f', '-'] }}"
         stdin: "{{ lookup('ansible.builtin.template', manifest_dir + '/' + item) }}"
       loop:
-        - database.yaml
+        - database.yaml.j2
         - api.yaml.j2
       register: applied
       changed_when: "'created' in applied.stdout or 'configured' in applied.stdout"
