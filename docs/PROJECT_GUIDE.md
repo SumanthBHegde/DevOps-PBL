@@ -2,7 +2,7 @@
 
 This guide explains the whole project in plain language. You do not need to know Docker, Kubernetes or Ansible before you start. Each new word is explained the first time it appears, and there is a word list in [section 3](#3-words-you-will-see).
 
-If you only have five minutes, read sections 1, 2 and 5.
+If you only have five minutes, read sections 1, 2 and 5. To present the project live, follow the [demo guide](DEMO.md).
 
 ---
 
@@ -140,6 +140,12 @@ The app itself is small. The point of the project is to show how a real app is *
 | **Load test** | Sending lots of fake traffic to see how the app behaves when busy. |
 | **p95 latency** | 95 out of 100 requests were at least this fast. |
 | **E2E test** | End-to-end test. A robot uses the real app in a real browser, the way a person would. |
+| **CI (continuous integration)** | A robot that builds and tests the code every time someone pushes to GitHub. |
+| **GitHub Actions** | GitHub's built-in CI service. It runs the steps in `.github/workflows/ci.yml` on GitHub's machines. |
+| **Registry** | An online store for images. Clusters download (pull) images from it. |
+| **GHCR** | GitHub Container Registry (`ghcr.io`), GitHub's registry. Our CI pushes images there. |
+| **Tag** | The name of one version of an image, such as `sha-1a2b3c4` or `latest`. |
+| **kind** | "Kubernetes in Docker". A throwaway cluster that CI creates to test the deployment. |
 
 ---
 
@@ -177,7 +183,7 @@ Rules the API follows:
 
 ### 4.3 Database
 
-- **PostgreSQL 17**, using the official image.
+- **PostgreSQL 17**, using the official image (or its exact copy in GHCR).
 - One table:
 
 ```sql
@@ -226,6 +232,7 @@ CREATE TABLE links (
 
 ```
 DevOps-PBL/
+|-- .github/workflows/ci.yml  CI: test, deploy to kind, publish images to GHCR
 |-- app.py                  The API (Python, FastAPI)
 |-- requirements.txt        Python libraries the API needs, with exact versions
 |-- frontend/               The web page (React)
@@ -239,7 +246,7 @@ DevOps-PBL/
 |-- compose.build-ca.yaml   Extra setting for building behind a company proxy
 |-- .env.example            Example settings for Compose (copy to .env)
 |-- k8s/
-|   |-- database.yaml       PostgreSQL: Service "db", disk (PVC), Deployment
+|   |-- database.yaml.j2    PostgreSQL: Service "db", disk (PVC), Deployment (a template)
 |   `-- api.yaml.j2         API: Service, Deployment, HPA, Ingress (a template)
 |-- ansible/
 |   `-- deploy.yml          One-command deployment to Kubernetes
@@ -252,7 +259,8 @@ DevOps-PBL/
 |       |-- ui.spec.js      7 browser tests
 |       `-- docker.spec.js  2 tests that stop and restart containers
 |-- docs/
-|   `-- PROJECT_GUIDE.md    This guide
+|   |-- PROJECT_GUIDE.md    This guide
+|   `-- DEMO.md             Step-by-step script for a live demo
 |-- README.md               Short setup instructions
 |-- PRD.md                  Requirements and progress tracker
 |-- PROJECT_REPORT.md       Architecture and validation report
@@ -274,6 +282,7 @@ Safety and size choices:
 
 - **Not root.** The app runs as user number 10001 (`USER 10001:10001`), not as the all-powerful `root` user.
 - **Pinned versions.** Every Python and JavaScript library has an exact version (`requirements.txt`, `package-lock.json`). The base images are pinned to a version line (Node 22, Python 3.12, Debian bookworm), so they still get security patches when rebuilt.
+- **Two platforms.** CI builds the image for `linux/amd64` (most PCs) and `linux/arm64` (Apple Silicon Macs, Raspberry Pi). Stage 1 always runs on the build machine's own platform (`--platform=$BUILDPLATFORM`), because the built page is plain files that work everywhere. This keeps the arm64 build fast.
 - **Keep-alive.** Uvicorn keeps idle connections open for 75 seconds (`--timeout-keep-alive 75`). That is longer than the Ingress's 60 seconds, so the Ingress never reuses a connection the app has just closed.
 - **Company proxies.** Both install steps can read an optional build secret called `build_ca_bundle`. Behind a proxy that inspects HTTPS traffic, pass your company's certificate file with `compose.build-ca.yaml` (Compose) or `--secret id=build_ca_bundle,src=/etc/ssl/certs/ca-certificates.crt` (plain `docker build`). Without it, the secret is simply skipped.
 
@@ -353,7 +362,11 @@ minikube addons enable ingress
 
 The add-ons give you disk space for the database, CPU numbers for the HPA, and the Ingress front door.
 
-### Step 2: Build the image and give it to minikube
+### Step 2: Get the image into the cluster
+
+There are two ways. Pick one.
+
+**Option A: build it yourself.**
 
 ```sh
 docker build -t url-shortener:project23 .
@@ -362,11 +375,28 @@ minikube image load url-shortener:project23
 
 minikube has its own image store, separate from your computer's Docker. `image load` copies the image across.
 
+**Option B: use the images CI published to GHCR.** Nothing to build. Every push to GitHub that passes the tests publishes the app image as `ghcr.io/sumanthbhegde/url-shortener:sha-<commit>`, and a copy of PostgreSQL as `ghcr.io/sumanthbhegde/postgres:17-bookworm` (see [10.3](#103-ci-tests-and-images-on-every-push)). The cluster downloads them itself in step 3. To find the newest tag, open the latest green run on `main` in the repository's **Actions** tab; its Summary shows the tag and the exact command. Or ask the GitHub CLI:
+
+```sh
+gh run list -R SumanthBHegde/DevOps-PBL --workflow ci.yml --branch main --status success \
+  --limit 1 --json headSha --jq '"sha-" + .[0].headSha[:7]'
+```
+
+The packages must be public for minikube to download them (see 10.3).
+
 ### Step 3: Deploy with one command
 
 ```sh
 ansible-playbook -i localhost, ansible/deploy.yml \
   -e kube_context=minikube -e app_image=url-shortener:project23
+```
+
+With Option B, give the GHCR images instead:
+
+```sh
+ansible-playbook -i localhost, ansible/deploy.yml -e kube_context=minikube \
+  -e app_image=ghcr.io/sumanthbhegde/url-shortener:sha-<commit> \
+  -e db_image=ghcr.io/sumanthbhegde/postgres:17-bookworm
 ```
 
 **What the parts of this command mean:**
@@ -377,6 +407,7 @@ ansible-playbook -i localhost, ansible/deploy.yml \
 | `ansible/deploy.yml` | The playbook to run |
 | `-e kube_context=minikube` | Which cluster to deploy to (a context name from `kubectl config get-contexts`). Required. |
 | `-e app_image=url-shortener:project23` | Which app image the pods should run. Required. |
+| `-e db_image=...` | Which PostgreSQL image to run. Optional; the default is `postgres:17-bookworm` from Docker Hub. |
 
 **How it works.** The playbook runs on your computer (`connection: local`) and does all its work by running `kubectl` commands. So you need `kubectl` and `ansible-core` installed, but not the Python `kubernetes` library or the `kubernetes.core` Ansible collection.
 
@@ -388,7 +419,7 @@ The playbook does these steps in order:
 | 2 | Ensure the application namespace exists | `kubectl apply` of the `url-shortener` namespace | Only if it was created |
 | 3 | Check for an existing database credential | Looks for the `shortener-db` Secret | Never (read only) |
 | 4 | Initialize a password once | If there is no Secret, makes a random 40-character password (letters and digits) and creates the Secret. `no_log` hides it from the output. | Only on the first deploy |
-| 5 | Apply the database, services, API, autoscaler and ingress | Fills in the templates and runs `kubectl apply` for `k8s/database.yaml` and `k8s/api.yaml.j2` | Only if something was created or changed |
+| 5 | Apply the database, services, API, autoscaler and ingress | Fills in the templates and runs `kubectl apply` for `k8s/database.yaml.j2` and `k8s/api.yaml.j2` | Only if something was created or changed |
 | 6 | Wait for deployments to become ready | `kubectl rollout status` for `shortener-db` and `shortener-api`, up to 5 minutes each | Never |
 
 Run it a second time and it reports `changed=0`. That means it is **idempotent**: it only changes what is different.
@@ -399,6 +430,7 @@ Run it a second time and it reports `changed=0`. That means it is **idempotent**
 |---|---|---|
 | `kube_context` | none (required) | Which cluster |
 | `app_image` | none (required) | The API image in the Deployment |
+| `db_image` | `postgres:17-bookworm` | The PostgreSQL image in the database Deployment |
 | `ingress_host` | `shortener.test` | The host name in the Ingress |
 | `ingress_class` | `nginx` | Which Ingress controller handles it |
 
@@ -406,7 +438,7 @@ The namespace is fixed to `url-shortener` inside the playbook (`app_namespace`).
 
 **What the playbook does not do (yet):**
 
-- It does not build the image or load it into the cluster. You do that in step 2.
+- It does not build the image or load it into the cluster. You do that in step 2, or CI does it for you (Option B).
 - It does not run a smoke test (create a link and follow it) at the end.
 - There is no teardown playbook. To remove everything, delete the namespace (section 12).
 - There is no inventory file or roles. It is a single playbook file.
@@ -444,6 +476,8 @@ ansible-playbook -i localhost, ansible/deploy.yml \
   -e kube_context=minikube -e app_image=url-shortener:v2
 ```
 
+With GHCR, push your change to GitHub instead, wait for the green CI run, and deploy its new `sha-` tag. Nothing to build or load.
+
 Kubernetes swaps the pods a few at a time (a rolling update, using the default limits of 25% extra and 25% unavailable). With 2 pods, it starts one new pod, waits until it is ready, then removes an old one. In our tests this caused zero failed requests, even under heavy load.
 
 ---
@@ -458,15 +492,15 @@ All of these live in the `url-shortener` namespace.
 |---|---|---|---|
 | Namespace | `url-shortener` | Created by Ansible | Holds everything below |
 | Secret | `shortener-db` | Created by Ansible | Key `password`: random, 40 characters |
-| Service | `db` | `k8s/database.yaml` | Port 5432, points at pods labelled `app: shortener-db` |
-| PersistentVolumeClaim | `shortener-data` | `k8s/database.yaml` | 1 GiB, ReadWriteOnce (one node at a time) |
-| Deployment | `shortener-db` | `k8s/database.yaml` | 1 replica, `postgres:17-bookworm`, strategy `Recreate`, data in `/var/lib/postgresql/data/pgdata` on the PVC |
+| Service | `db` | `k8s/database.yaml.j2` | Port 5432, points at pods labelled `app: shortener-db` |
+| PersistentVolumeClaim | `shortener-data` | `k8s/database.yaml.j2` | 1 GiB, ReadWriteOnce (one node at a time) |
+| Deployment | `shortener-db` | `k8s/database.yaml.j2` | 1 replica, your `db_image` (default `postgres:17-bookworm`), strategy `Recreate`, data in `/var/lib/postgresql/data/pgdata` on the PVC |
 | Service | `shortener-api` | `k8s/api.yaml.j2` | Port 80 to the pods' port 8000, points at pods labelled `app: shortener-api` |
 | Deployment | `shortener-api` | `k8s/api.yaml.j2` | Your `app_image`; requests 100m CPU and 96Mi memory (no limits); probes; `preStop` sleep 5 s; `DB_POOL_MAX=10` |
 | HorizontalPodAutoscaler | `shortener-api` | `k8s/api.yaml.j2` | 2 to 8 replicas, 65% CPU |
 | Ingress | `shortener` | `k8s/api.yaml.j2` | Host `shortener.test`, class `nginx`, path `/` to `shortener-api` |
 
-**Why one file ends in `.j2`.** `api.yaml.j2` is a Jinja2 template. Ansible fills in three values before applying it: `{{ app_image }}`, `{{ ingress_class }}` and `{{ ingress_host }}`. `database.yaml` has nothing to fill in. Because of these placeholders, apply `api.yaml.j2` through Ansible, not directly with `kubectl apply`.
+**Why the files end in `.j2`.** Both are Jinja2 templates. Ansible fills in values before applying them: `{{ db_image }}` in `database.yaml.j2`, and `{{ app_image }}`, `{{ ingress_class }}` and `{{ ingress_host }}` in `api.yaml.j2`. Because of these placeholders, apply them through Ansible, not directly with `kubectl apply`.
 
 **Why the API Deployment has no `replicas` number.** The HPA owns the replica count. If the Deployment also set one, every Ansible run would reset it.
 
@@ -609,6 +643,53 @@ Latest results on minikube (4 CPUs):
 | Ramp with a rolling update | about 31,000 | 0 | 1.04 s |
 | Ramp with the database pod deleted | about 39,500 | 2 (during the 5 s restart) | 0.61 s |
 
+### 10.3 CI: tests and images on every push
+
+Every push to GitHub, and every pull request, starts the workflow in `.github/workflows/ci.yml` on GitHub Actions. Pushes that change only Markdown files or `docs/` are skipped. Watch it in the repository's **Actions** tab.
+
+```
+                 push or pull request
+                          |
+                  +-------v-------+
+                  |  Build image  |   built once, used by both test jobs
+                  +---+-------+---+
+                      |       |
+   +------------------v-+   +-v--------------------------+
+   | Playwright on      |   | Ansible deploy on kind     |
+   | Compose: 24 tests  |   | deploy, re-run, smoke test |
+   +------------------+-+   +-+--------------------------+
+                      |       |
+                  +---v-------v---+
+                  | Publish images|   pushes only, never pull requests
+                  | to GHCR       |
+                  +---------------+
+```
+
+| Job | What it does |
+|---|---|
+| Build image | Builds the app image once. Both test jobs use this exact image, so what is tested is what ships. |
+| Playwright on Compose | Starts the app and database with Compose and runs all 24 tests, including the 2 that stop the database and recreate containers. |
+| Ansible deploy on kind | Makes a small Kubernetes cluster inside the CI machine, deploys with `ansible/deploy.yml`, runs the playbook again and fails unless it reports `changed=0`, then creates a link through the Service and checks the 307 redirect. |
+| Publish images to GHCR | Runs only for pushes, and only if both test jobs pass. Builds the image for `linux/amd64` and `linux/arm64` and pushes it. Also copies `postgres:17-bookworm` from Docker Hub. |
+
+The images in GHCR:
+
+| Image | Tag | Meaning |
+|---|---|---|
+| `ghcr.io/sumanthbhegde/url-shortener` | `sha-1a2b3c4` | Built from commit `1a2b3c4`. Never changes. Deploy with this one. |
+| | `main`, `ci-github-actions-ghcr`, ... | The newest image from that branch. Moves with every push. |
+| | `latest` | The same as `main`. |
+| | `1.2.3` | Made when someone pushes a Git tag `v1.2.3`. |
+| `ghcr.io/sumanthbhegde/postgres` | `17-bookworm` | An exact copy of the official image, with the same digest. |
+
+**Why `sha-` tags and not `latest`?** The API Deployment uses `imagePullPolicy: IfNotPresent`: a node downloads an image only if it does not have it yet. If you redeploy `latest` after a new push, the node keeps its old `latest` and nothing changes. A new `sha-` tag is a new name, so Kubernetes downloads it and does a rolling update.
+
+**Why copy PostgreSQL to GHCR?** So the cluster pulls everything from one registry. It also avoids Docker Hub's download limit for anonymous users.
+
+**Making the images public.** GitHub creates new packages as private. CI can push to them, but a cluster without a password cannot pull them, and its pods show `ImagePullBackOff`. Do this once for each of the two packages: open your GitHub profile, then **Packages**, the package, **Package settings**, **Change visibility**, **Public**.
+
+**No passwords stored.** CI logs in to GHCR with the `GITHUB_TOKEN` that GitHub creates for each run. Only the publish job may write packages.
+
 ---
 
 ## 11. Problems we found and how we fixed them
@@ -669,6 +750,19 @@ kubectl -n url-shortener exec deploy/shortener-db -- \
 ```sh
 ansible-playbook -i localhost, ansible/deploy.yml \
   -e kube_context=minikube -e app_image=url-shortener:project23
+
+# with the images from GHCR
+ansible-playbook -i localhost, ansible/deploy.yml -e kube_context=minikube \
+  -e app_image=ghcr.io/sumanthbhegde/url-shortener:sha-<commit> \
+  -e db_image=ghcr.io/sumanthbhegde/postgres:17-bookworm
+```
+
+### GitHub Actions and GHCR
+
+```sh
+gh run list -R SumanthBHegde/DevOps-PBL --workflow ci.yml --limit 5    # recent CI runs
+gh run watch -R SumanthBHegde/DevOps-PBL                               # follow a running build
+docker pull ghcr.io/sumanthbhegde/url-shortener:latest                 # newest image from main
 ```
 
 ### Remove the app from the cluster
@@ -683,7 +777,9 @@ kubectl delete namespace url-shortener     # deletes the app AND all saved links
 
 | What you see | Likely reason | What to do |
 |---|---|---|
-| Pods show `ErrImagePull` or `ImagePullBackOff` | The image is not inside minikube | Run `minikube image load <image:tag>` |
+| Pods show `ErrImagePull` or `ImagePullBackOff` | The image is not inside minikube (Option A), or the GHCR package is private or the tag does not exist (Option B) | Run `minikube image load <image:tag>`, or make the package public (10.3) and check the tag |
+| A `sha-` tag is missing from GHCR | That commit only changed Markdown or `docs/`, so CI skipped it, or its run failed | Use the tag of a green run |
+| CI shows a red cross | A build, test or deployment step failed | Open the run in the **Actions** tab and read the failed step. Failed Playwright runs attach a `playwright-report` to download. |
 | HPA shows `cpu: <unknown>` | metrics-server is still starting, or is not enabled | Wait 2 minutes; check `minikube addons list` |
 | `http://shortener.test` does not open | No hosts entry, or the Ingress add-on is off | Check `/etc/hosts` has `$(minikube ip) shortener.test`; run `minikube addons enable ingress` |
 | `/health` returns 503 | The API cannot reach the database | `kubectl -n url-shortener get pods`; check the db pod logs |
@@ -702,7 +798,6 @@ These are listed in [PRD.md](../PRD.md). They are missing features, not bugs.
 - **Ansible structure:** no inventory file, no separate roles, no automatic smoke test, no teardown playbook.
 - **`X-Served-By` header:** would show which pod answered each request, to demonstrate load balancing.
 - **HTTPS (TLS) on the Ingress.**
-- **CI:** tests do not yet run automatically on every push.
 - **Speed target:** the PRD asks for redirects under 200 ms (p95) during the load test. We get about 650 ms on a 4-CPU laptop that also runs the load generator.
 - **Naming:** the PRD uses `shortener`, `short.local`, a `postgres` StatefulSet and an HPA of 2 to 6 at 60%. The code uses `url-shortener`, `shortener.test`, a `db` Deployment and 2 to 8 at 65%. The team still needs to pick one.
 
@@ -712,6 +807,7 @@ These are listed in [PRD.md](../PRD.md). They are missing features, not bugs.
 
 | Document | Read it for |
 |---|---|
+| [DEMO.md](DEMO.md) | A step-by-step script for presenting the project live |
 | [README.md](../README.md) | Short setup instructions |
 | [PRD.md](../PRD.md) | Every requirement, its acceptance check, and its current status |
 | [PROJECT_REPORT.md](../PROJECT_REPORT.md) | Architecture and validation report |
