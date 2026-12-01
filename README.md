@@ -78,7 +78,7 @@ CI publishes the app image and a copy of the PostgreSQL image to the GitHub Cont
 ansible-playbook -i localhost, ansible/deploy.yml -e kube_context=minikube   -e app_image=ghcr.io/sumanthbhegde/url-shortener:sha-<commit>   -e db_image=ghcr.io/sumanthbhegde/postgres:17-bookworm
 ```
 
-Use the `sha-<commit>` tag (the first seven characters of the commit) for a release, not `latest`. The API Deployment pulls only images that are missing on the node, so a reused tag would keep running the old image. The packages must be public for a cluster to pull them without credentials (see [Continuous integration](#continuous-integration)).
+Use the `sha-<commit>` tag (the first seven characters of the commit) for a release, not `latest`. The API Deployment pulls only images that are missing on the node, so a reused tag would keep running the old image. Both packages are public, so the cluster needs no registry credentials.
 
 Behind a TLS-inspecting proxy, add `--secret id=build_ca_bundle,src=/etc/ssl/certs/ca-certificates.crt` to the Docker build. For another cluster, supply its context and an application image accessible to every worker. Use a new image tag for each release. Override `ingress_class` and `ingress_host` to match the controller and DNS name. The defaults are `nginx` and `shortener.test`.
 
@@ -127,4 +127,4 @@ kubectl --context minikube -n kube-system patch deployment metrics-server --type
 | `ghcr.io/sumanthbhegde/url-shortener` | `sha-<commit>` on every push, the branch name, `latest` on `main`, and `1.2.3` for a `v1.2.3` tag |
 | `ghcr.io/sumanthbhegde/postgres` | `17-bookworm`, the same digest as on Docker Hub |
 
-GitHub creates both packages as private on the first publish. To let any cluster pull them without credentials, open each package under **Your profile > Packages > Package settings** and change its visibility to public once.
+Both packages are linked to this public repository, so anyone can pull them without logging in. If one ever shows as private, pods report `ImagePullBackOff`; change it under **Your profile > Packages > Package settings > Change visibility**.
