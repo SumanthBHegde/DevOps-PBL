@@ -382,7 +382,7 @@ gh run list -R SumanthBHegde/DevOps-PBL --workflow ci.yml --branch main --status
   --limit 1 --json headSha --jq '"sha-" + .[0].headSha[:7]'
 ```
 
-The packages must be public for minikube to download them (see 10.3).
+The packages are public, so minikube needs no password to download them (see 10.3).
 
 ### Step 3: Deploy with one command
 
@@ -686,7 +686,7 @@ The images in GHCR:
 
 **Why copy PostgreSQL to GHCR?** So the cluster pulls everything from one registry. It also avoids Docker Hub's download limit for anonymous users.
 
-**Making the images public.** GitHub creates new packages as private. CI can push to them, but a cluster without a password cannot pull them, and its pods show `ImagePullBackOff`. Do this once for each of the two packages: open your GitHub profile, then **Packages**, the package, **Package settings**, **Change visibility**, **Public**.
+**Who can pull the images.** Both packages are linked to the repository, which is public, so anyone can pull them without logging in. If a package ever shows as private, a cluster without a password cannot pull it and its pods show `ImagePullBackOff`. To fix that, open your GitHub profile, then **Packages**, the package, **Package settings**, **Change visibility**, **Public**.
 
 **No passwords stored.** CI logs in to GHCR with the `GITHUB_TOKEN` that GitHub creates for each run. Only the publish job may write packages.
 

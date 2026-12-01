@@ -54,20 +54,20 @@ The commands below are for Linux (we tested on Ubuntu 24.04). On Windows, run ev
 
 Open **https://github.com/SumanthBHegde/DevOps-PBL/actions**. The latest run on `main` must have a green tick on all four jobs: **Build image**, **Playwright on Compose**, **Ansible deploy on kind** and **Publish images to GHCR**.
 
-### 2.3 Make the two GHCR packages public
+### 2.3 Check that anyone can pull the images
 
-GitHub creates new packages as private, and minikube has no password to pull a private image. Do this once for **url-shortener** and once for **postgres**:
-
-1. Open **https://github.com/SumanthBHegde?tab=packages**.
-2. Open the package, then **Package settings** in the right-hand column.
-3. Under **Danger Zone**, choose **Change visibility**, then **Public**.
-
-Check it worked. This must succeed without `docker login`:
+minikube has no GitHub password, so the two GHCR packages must be public. They are linked to the public repository and are already public. Check it; this must succeed without `docker login`:
 
 ```sh
 docker logout ghcr.io
 docker pull ghcr.io/sumanthbhegde/postgres:17-bookworm
 ```
+
+If it says `denied` or `unauthorized`, make the package public. Do this for **url-shortener** and for **postgres**:
+
+1. Open **https://github.com/SumanthBHegde?tab=packages**.
+2. Open the package, then **Package settings** in the right-hand column.
+3. Under **Danger Zone**, choose **Change visibility**, then **Public**.
 
 ### 2.4 Rehearse once
 
