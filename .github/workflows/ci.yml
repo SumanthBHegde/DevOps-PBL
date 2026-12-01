@@ -1,0 +1,207 @@
+name: CI
+
+# Every push and pull request: build the image once, run the Playwright suite on
+# Docker Compose, and deploy it to a throwaway kind cluster with Ansible.
+# Pushes (not pull requests) then publish the app image and a copy of the
+# PostgreSQL image to GHCR, so a cluster can pull everything from one registry.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Compose names the built app image <project>-app. The build job tags the
+  # image with that name so Compose runs the tested image instead of rebuilding.
+  COMPOSE_PROJECT_NAME: shortener
+  CI_IMAGE: url-shortener:ci
+  POSTGRES_IMAGE: postgres:17-bookworm
+
+jobs:
+  build:
+    name: Build image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the app image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          tags: |
+            ${{ env.CI_IMAGE }}
+            shortener-app:latest
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+
+  e2e:
+    name: Playwright on Compose
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - name: Load the image
+        run: docker load --input "$RUNNER_TEMP/image.tar"
+      - name: Start the stack
+        run: docker compose up --no-build --wait
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Install Playwright
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Run all tests, including the Docker ones
+        working-directory: e2e
+        run: npm run test:docker
+      - name: Show container logs
+        if: failure()
+        run: docker compose logs
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes
+
+  kubernetes:
+    name: Ansible deploy on kind
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      KUBE_CONTEXT: kind-kind
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - name: Load the image
+        run: docker load --input "$RUNNER_TEMP/image.tar"
+      - name: Install Ansible
+        run: pipx install ansible-core
+      - name: Create a kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: kind
+      - name: Load the image into kind
+        run: kind load docker-image "$CI_IMAGE" --name kind
+      - name: Deploy with Ansible
+        run: >-
+          ansible-playbook -i localhost, ansible/deploy.yml
+          -e kube_context="$KUBE_CONTEXT" -e app_image="$CI_IMAGE"
+      - name: Run the playbook again and expect no changes
+        run: |
+          ansible-playbook -i localhost, ansible/deploy.yml \
+            -e kube_context="$KUBE_CONTEXT" -e app_image="$CI_IMAGE" | tee "$RUNNER_TEMP/second-run.log"
+          grep -Eq 'localhost +: ok=[0-9]+ +changed=0 ' "$RUNNER_TEMP/second-run.log"
+      - name: Smoke test through the Service
+        run: |
+          kubectl --context "$KUBE_CONTEXT" -n url-shortener port-forward svc/shortener-api 8080:80 &
+          for _ in $(seq 30); do curl -fsS http://localhost:8080/health && break; sleep 1; done
+          echo
+          code=$(curl -fsS -H 'Content-Type: application/json' \
+            -d '{"url":"https://example.com/ci"}' http://localhost:8080/api/links | jq -er .code)
+          location=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "http://localhost:8080/s/$code")
+          echo "GET /s/$code -> $location"
+          test "$location" = "307 https://example.com/ci"
+      - name: Show cluster state
+        if: always()
+        run: |
+          kubectl --context "$KUBE_CONTEXT" -n url-shortener get deploy,pods,svc,pvc,hpa,ingress
+          kubectl --context "$KUBE_CONTEXT" -n url-shortener describe pods
+          kubectl --context "$KUBE_CONTEXT" -n url-shortener logs -l app=shortener-api --tail=50
+
+  publish:
+    name: Publish images to GHCR
+    needs: [e2e, kubernetes]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set the image names
+        # GHCR needs lowercase names, and the owner name may contain capitals.
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "APP_REPO=ghcr.io/$owner/url-shortener" >> "$GITHUB_ENV"
+          echo "DB_REPO=ghcr.io/$owner/postgres" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.APP_REPO }}
+          tags: |
+            type=sha,format=short
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Build and push the app image (amd64 and arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Copy the PostgreSQL image to GHCR
+        # Copies the multi-platform manifest as is, so the digest matches Docker Hub.
+        run: |
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$DB_REPO:17-bookworm" "docker.io/library/$POSTGRES_IMAGE"
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### Images in GHCR"
+            echo
+            echo '```'
+            echo "$TAGS"
+            echo "$DB_REPO:17-bookworm"
+            echo '```'
+            echo
+            echo "Deploy this commit:"
+            echo
+            echo '```sh'
+            echo "ansible-playbook -i localhost, ansible/deploy.yml -e kube_context=minikube \\"
+            echo "  -e app_image=$APP_REPO:sha-${GITHUB_SHA::7} -e db_image=$DB_REPO:17-bookworm"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

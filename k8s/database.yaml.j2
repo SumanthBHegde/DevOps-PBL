@@ -38,7 +38,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:17-bookworm
+          image: {{ db_image | to_json }}
           ports:
             - name: postgres
               containerPort: 5432
