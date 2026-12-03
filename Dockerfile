@@ -1,4 +1,5 @@
-FROM node:22-bookworm-slim AS frontend
+# The built page is plain static files, so build it natively even for other platforms.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=secret,id=build_ca_bundle \
