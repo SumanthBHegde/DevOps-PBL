@@ -5,3 +5,8 @@ node_modules/
 dist/
 test-results/
 playwright-report/
+
+# Local presentation and speaker script
+/Project23_URL_Shortener_DevOps.pptx
+/Project23_Presentation_Script.md
+/Project23_DevOps_Demo_Pipeline.pptx
